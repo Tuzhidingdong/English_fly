@@ -1,0 +1,5 @@
+__pycache__/
+*.py[cod]
+english_agent.db
+*.sqlite
+*.sqlite3
