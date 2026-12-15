@@ -51,6 +51,7 @@
   <div class="card">
     <div class="row">
       <button class="primary" id="playBtn">▶ 播放原声</button>
+      <button class="primary" id="syncBtn" style="display:none">● 同步跟读</button>
       <button class="rec" id="recBtn">● 开始录音</button>
       <button id="stopBtn" disabled>■ 停止</button>
     </div>
@@ -85,6 +86,7 @@ async function loadInfo() {
   $('mode').textContent = cfg.mode || 'shadowing';
   $('text').textContent = cfg.text || '（未提供原文）';
   if (!cfg.text) $('toggleText').style.display = 'none';
+  if (cfg.mode === 'shadowing') $('syncBtn').style.display = '';
   $('sub').textContent = `本地录音，不上传云端。参考音频：${cfg.reference_name || 'reference.wav'}。麦克风只在你点击后打开。`;
 }
 
@@ -129,7 +131,12 @@ async function startRecording(withPlayback) {
   $('preview').style.display = 'none';
   setStatus('● 正在录音… 读完点「停止」。');
   timerId = setInterval(updateTimer, 100);
-  if (withPlayback) { const a = $('refAudio'); a.currentTime = 0; a.play(); }
+  if (withPlayback) {
+    const a = $('refAudio'); a.currentTime = 0; a.play();
+    a.onended = () => setTimeout(() => { if (recording) stopRecording(); }, 1500);
+  } else {
+    $('refAudio').onended = null;
+  }
 }
 
 function updateTimer() {
@@ -142,6 +149,8 @@ function stopRecording() {
   if (!recording) return;
   recording = false;
   clearInterval(timerId);
+  $('refAudio').onended = null;
+  try { $('refAudio').pause(); } catch (e) {}
   $('recBtn').disabled = false; $('stopBtn').disabled = true;
   stream.getTracks().forEach(t => t.stop());
   try { processor.disconnect(); source.disconnect(); analyser.disconnect(); ctx.close(); } catch (e) {}
@@ -203,6 +212,22 @@ function setStatus(t) { $('status').textContent = t; }
 function setSubmitStatus(t) { $('submitStatus').textContent = t; }
 
 $('recBtn').onclick = () => startRecording(false);
+$('syncBtn').onclick = () => {
+  if (recording) return;
+  let n = 3;
+  $('syncBtn').disabled = true;
+  const tick = () => {
+    if (n === 0) {
+      $('syncBtn').disabled = false;
+      startRecording(true);
+      return;
+    }
+    setStatus(`同步跟读将在 ${n} 秒后开始… 请戴耳机，准备跟读。`);
+    n -= 1;
+    setTimeout(tick, 1000);
+  };
+  tick();
+};
 $('stopBtn').onclick = stopRecording;
 $('submitBtn').onclick = submit;
 $('retakeBtn').onclick = retake;
