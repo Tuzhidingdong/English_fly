@@ -1,0 +1,213 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Speech Coach · 录音操作台</title>
+<style>
+  :root { --bg:#0f1115; --card:#171a21; --line:#2a2f3a; --text:#e8eaed; --muted:#9aa3b2;
+          --accent:#4a90d9; --red:#e05252; --green:#3fa66a; }
+  * { box-sizing:border-box; }
+  body { margin:0; background:var(--bg); color:var(--text); font-family:system-ui,-apple-system,"Segoe UI",sans-serif; }
+  .wrap { max-width:760px; margin:0 auto; padding:28px 20px 60px; }
+  h1 { font-size:20px; margin:0 0 6px; }
+  .sub { color:var(--muted); font-size:13px; margin-bottom:22px; }
+  .card { background:var(--card); border:1px solid var(--line); border-radius:12px; padding:18px 20px; margin-bottom:16px; }
+  .row { display:flex; gap:10px; flex-wrap:wrap; align-items:center; }
+  button { font:inherit; border:0; border-radius:9px; padding:11px 18px; cursor:pointer; color:#fff; background:#2c3442; }
+  button:hover { filter:brightness(1.12); }
+  button:disabled { opacity:.45; cursor:not-allowed; }
+  button.primary { background:var(--accent); }
+  button.rec { background:var(--red); }
+  button.ok { background:var(--green); }
+  button.ghost { background:transparent; border:1px solid var(--line); }
+  .pill { font-size:12px; color:var(--muted); border:1px solid var(--line); border-radius:999px; padding:4px 10px; }
+  .timer { font-variant-numeric:tabular-nums; font-size:30px; font-weight:600; margin:14px 0 6px; }
+  .meter { height:8px; background:#0b0d11; border-radius:99px; overflow:hidden; }
+  .meter > div { height:100%; width:0%; background:linear-gradient(90deg,var(--green),#e0b84a,var(--red)); transition:width .06s linear; }
+  .status { font-size:13px; color:var(--muted); margin-top:12px; min-height:18px; white-space:pre-wrap; }
+  .text { font-size:15px; line-height:1.8; color:#cfd6e2; }
+  .text.hidden { filter:blur(6px); user-select:none; }
+  audio { width:100%; margin-top:10px; }
+  .dot { width:10px; height:10px; border-radius:50%; background:#555; display:inline-block; margin-right:6px; }
+  .dot.live { background:var(--red); animation:pulse 1s infinite; }
+  @keyframes pulse { 50% { opacity:.35; } }
+  .hint { color:var(--muted); font-size:12px; margin-top:8px; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1 id="title">Speech Coach 录音操作台</h1>
+  <div class="sub" id="sub">本地录音，不上传云端。麦克风只在你点击「开始」后打开。</div>
+
+  <div class="card">
+    <div class="row" style="justify-content:space-between">
+      <div><span class="pill" id="level">B2</span> <span class="pill" id="mode">shadowing</span></div>
+      <button class="ghost" id="toggleText">隐藏原文</button>
+    </div>
+    <p class="text" id="text" style="margin:14px 0 0">加载中…</p>
+  </div>
+
+  <div class="card">
+    <div class="row">
+      <button class="primary" id="playBtn">▶ 播放原声</button>
+      <button class="rec" id="recBtn">● 开始录音</button>
+      <button id="stopBtn" disabled>■ 停止</button>
+    </div>
+    <audio id="refAudio" controls preload="auto" src="/reference.wav"></audio>
+    <div class="timer" id="timer">00:00.0</div>
+    <div class="meter"><div id="meterBar"></div></div>
+    <div class="status" id="status">准备就绪。</div>
+    <div class="hint">同步跟读建议戴耳机：否则原声会进入麦克风，系统会判定为泄漏并拒绝发音评分。</div>
+  </div>
+
+  <div class="card">
+    <div class="row">
+      <button class="ok" id="submitBtn" disabled>提交分析</button>
+      <button class="ghost" id="retakeBtn" disabled>重录</button>
+    </div>
+    <audio id="preview" controls style="display:none"></audio>
+    <div class="status" id="submitStatus"></div>
+  </div>
+</div>
+
+<script>
+let cfg = null, ctx = null, stream = null, source = null, processor = null, analyser = null;
+let chunks = [], recording = false, startedAt = 0, timerId = null, wavBlob = null;
+
+const $ = id => document.getElementById(id);
+
+async function loadInfo() {
+  const r = await fetch('/api/info');
+  cfg = await r.json();
+  $('title').textContent = cfg.title || 'Speech Coach 录音操作台';
+  $('level').textContent = cfg.level || 'B2';
+  $('mode').textContent = cfg.mode || 'shadowing';
+  $('text').textContent = cfg.text || '（未提供原文）';
+  if (!cfg.text) $('toggleText').style.display = 'none';
+  $('sub').textContent = `本地录音，不上传云端。参考音频：${cfg.reference_name || 'reference.wav'}。麦克风只在你点击后打开。`;
+}
+
+$('toggleText').onclick = () => {
+  const t = $('text');
+  t.classList.toggle('hidden');
+  $('toggleText').textContent = t.classList.contains('hidden') ? '显示原文' : '隐藏原文';
+};
+
+$('playBtn').onclick = () => { const a = $('refAudio'); a.currentTime = 0; a.play(); };
+
+async function startRecording(withPlayback) {
+  if (recording) return;
+  try {
+    stream = await navigator.mediaDevices.getUserMedia({
+      audio: { echoCancellation:false, noiseSuppression:false, autoGainControl:false }
+    });
+  } catch (e) {
+    setStatus('无法打开麦克风：' + e.message + '\n请允许本页面使用麦克风后重试。');
+    return;
+  }
+  ctx = new (window.AudioContext || window.webkitAudioContext)();
+  source = ctx.createMediaStreamSource(stream);
+  processor = ctx.createScriptProcessor(4096, 1, 1);
+  analyser = ctx.createAnalyser(); analyser.fftSize = 1024;
+  chunks = [];
+  processor.onaudioprocess = e => {
+    if (!recording) return;
+    chunks.push(new Float32Array(e.inputBuffer.getChannelData(0)));
+    const buf = new Uint8Array(analyser.frequencyBinCount);
+    analyser.getByteTimeDomainData(buf);
+    let peak = 0; for (const v of buf) peak = Math.max(peak, Math.abs(v - 128) / 128);
+    $('meterBar').style.width = Math.min(100, peak * 140) + '%';
+  };
+  source.connect(analyser);
+  analyser.connect(processor);
+  processor.connect(ctx.destination);
+
+  recording = true; startedAt = performance.now();
+  $('recBtn').disabled = true; $('stopBtn').disabled = false;
+  $('submitBtn').disabled = true; $('retakeBtn').disabled = true;
+  $('preview').style.display = 'none';
+  setStatus('● 正在录音… 读完点「停止」。');
+  timerId = setInterval(updateTimer, 100);
+  if (withPlayback) { const a = $('refAudio'); a.currentTime = 0; a.play(); }
+}
+
+function updateTimer() {
+  const s = (performance.now() - startedAt) / 1000;
+  const m = Math.floor(s / 60), sec = (s % 60).toFixed(1).padStart(4, '0');
+  $('timer').textContent = `${String(m).padStart(2,'0')}:${sec}`;
+}
+
+function stopRecording() {
+  if (!recording) return;
+  recording = false;
+  clearInterval(timerId);
+  $('recBtn').disabled = false; $('stopBtn').disabled = true;
+  stream.getTracks().forEach(t => t.stop());
+  try { processor.disconnect(); source.disconnect(); analyser.disconnect(); ctx.close(); } catch (e) {}
+  $('meterBar').style.width = '0%';
+  const total = chunks.reduce((n, c) => n + c.length, 0);
+  const merged = new Float32Array(total);
+  let off = 0; for (const c of chunks) { merged.set(c, off); off += c.length; }
+  const sr = ctx ? ctx.sampleRate : 48000;
+  wavBlob = encodeWav(merged, sr);
+  const url = URL.createObjectURL(wavBlob);
+  $('preview').src = url; $('preview').style.display = 'block';
+  $('submitBtn').disabled = false; $('retakeBtn').disabled = false;
+  setStatus(`录音结束：${(total / sr).toFixed(1)} 秒，${sr} Hz。可试听后再提交。`);
+}
+
+function encodeWav(samples, sampleRate) {
+  const buffer = new ArrayBuffer(44 + samples.length * 2);
+  const view = new DataView(buffer);
+  const writeStr = (o, s) => { for (let i = 0; i < s.length; i++) view.setUint8(o + i, s.charCodeAt(i)); };
+  writeStr(0, 'RIFF'); view.setUint32(4, 36 + samples.length * 2, true); writeStr(8, 'WAVE');
+  writeStr(12, 'fmt '); view.setUint32(16, 16, true); view.setUint16(20, 1, true);
+  view.setUint16(22, 1, true); view.setUint32(24, sampleRate, true);
+  view.setUint32(28, sampleRate * 2, true); view.setUint16(32, 2, true); view.setUint16(34, 16, true);
+  writeStr(36, 'data'); view.setUint32(40, samples.length * 2, true);
+  let o = 44;
+  for (let i = 0; i < samples.length; i++, o += 2) {
+    const s = Math.max(-1, Math.min(1, samples[i]));
+    view.setInt16(o, s < 0 ? s * 0x8000 : s * 0x7FFF, true);
+  }
+  return new Blob([view], { type: 'audio/wav' });
+}
+
+async function submit() {
+  if (!wavBlob) return;
+  $('submitBtn').disabled = true;
+  setSubmitStatus('正在提交…');
+  try {
+    const r = await fetch(`/submit?mode=${encodeURIComponent(cfg.mode)}&level=${encodeURIComponent(cfg.level)}`, {
+      method: 'POST', headers: { 'Content-Type': 'audio/wav' }, body: wavBlob
+    });
+    const j = await r.json();
+    if (!r.ok) throw new Error(j.error || r.statusText);
+    setSubmitStatus(`已保存：${j.path}\n回到对话告诉我「已提交」，我就开始分析。`);
+  } catch (e) {
+    setSubmitStatus('提交失败：' + e.message);
+    $('submitBtn').disabled = false;
+  }
+}
+
+function retake() {
+  wavBlob = null;
+  $('preview').style.display = 'none'; $('preview').src = '';
+  $('submitBtn').disabled = true; $('retakeBtn').disabled = true;
+  $('timer').textContent = '00:00.0';
+  setStatus('已丢弃上一条，重新开始即可。'); setSubmitStatus('');
+}
+
+function setStatus(t) { $('status').textContent = t; }
+function setSubmitStatus(t) { $('submitStatus').textContent = t; }
+
+$('recBtn').onclick = () => startRecording(false);
+$('stopBtn').onclick = stopRecording;
+$('submitBtn').onclick = submit;
+$('retakeBtn').onclick = retake;
+
+loadInfo();
+</script>
+</body>
+</html>

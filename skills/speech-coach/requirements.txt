@@ -1,0 +1,10 @@
+# Speech Coach dependencies (CPU inference, local only).
+# Install into a project virtual environment, never globally.
+numpy==2.5.5
+scipy==1.18.1
+soundfile==0.14.0
+sounddevice==0.5.6
+praat-parselmouth==0.4.7
+pronunciada==1.4.0
+onnxruntime==1.32.0
+PyYAML==6.0.5
