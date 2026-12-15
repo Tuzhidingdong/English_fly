@@ -292,3 +292,30 @@ description: "影子跟读训练专家，帮助学习者通过同步跟读提升
 
 脚本输出必须继续遵守本 skill 的原始输出格式；优先保留这些栏目：日期/主题、材料背景、原文文本、分段练习1、分段练习2。如果运行时需要持久化数据，使用 `log_event()` 记录会话，用 `add_review_item()` 添加复习项，用 `sm2_update()` 更新复习间隔。
 <!-- ENGLISH_SKILL_ENHANCEMENT_END -->
+
+## Speech Coach 语音评估接入（项目级）
+
+本项目已部署本地无头语音评估引擎 `E:\IBKR\speech_coach`，用于真实跟读录音的发音与韵律纠错。
+
+### 自动启动录音操作台（影子跟读必须）
+
+影子跟读一定要开口，所以每次开始跟读（用户 @shadowing-agent 或说“开始跟读”）时，先拉起操作台，再讲解或出题：
+
+1. 检查 `http://127.0.0.1:8765/api/info` 是否已运行且参考音频一致；一致就直接打开页面复用。
+2. 否则在项目根目录后台启动：
+   ```powershell
+   E:\IBKR\.venv-speech\Scripts\python.exe -m speech_coach studio --reference "<参考音频.wav>" --text-file "<原文.txt>" --mode shadowing --level B2
+   ```
+3. 用浏览器打开 `http://127.0.0.1:8765/`，让用户点「● 同步跟读」（3 秒倒计时后同时播放原声并录音）。
+4. 不要只打开纯播放页来代替跟读；只听不读等于精听，不是影子跟读。
+5. 用户提交后，读取最新的 `.speech-coach/recordings/studio-shadowing-*.wav`（同名 `.json` 含材料信息），运行 `assess` 生成带时间戳的报告。
+
+```powershell
+E:\IBKR\.venv-speech\Scripts\python.exe -m speech_coach assess --audio "<最新录音.wav>" --reference "<参考音频.wav>" --text-file "<原文.txt>" --level B2
+```
+
+- 发音、音素、单词重音由本地 Pronunciada 评分；音高走势、句调、节奏、语速、停顿由 Parselmouth 对照参考音频分析。
+- 系统会检查参考音频是否泄漏进麦克风；疑似泄漏时不出具发音分，并提示重录。
+- 情感/态度等没有可靠模型的维度返回 `NOT_ASSESSED`，不会编造。
+- 报告保存在 `.speech-coach/sessions/`；复练后可用 `python -m speech_coach compare --a <旧id> --b <新id>` 比较同材料两次录音。
+- 原有的文本训练方法保持不变；听力理解与口语发音分开记录。
