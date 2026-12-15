@@ -3,3 +3,12 @@ __pycache__/
 english_agent.db
 *.sqlite
 *.sqlite3
+
+# Speech Coach local state
+.venv-speech/
+.speech-coach/models/
+.speech-coach/recordings/
+.speech-coach/sessions/
+.speech-coach/cache/
+.speech-coach/*.db
+.speech-coach/*.jsonl
